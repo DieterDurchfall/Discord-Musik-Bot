@@ -1,0 +1,21 @@
+{
+  "name": "discord-musik-bot",
+  "version": "1.0.0",
+  "description": "Discord-Bot zum gemeinsamen Musikhören im Sprachkanal",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test \"test/*.test.js\"",
+    "postinstall": "node scripts/download-ytdlp.js",
+    "update-ytdlp": "node scripts/download-ytdlp.js --force"
+  },
+  "dependencies": {
+    "@discordjs/voice": "^0.19.2",
+    "discord.js": "^14.29.0",
+    "ffmpeg-static": "^5.3.0"
+  }
+}
