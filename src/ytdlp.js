@@ -15,6 +15,9 @@ const ALLOWED_HOSTS = ['youtube.com', 'youtu.be', 'soundcloud.com', 'bandcamp.co
 // Groß genug, um ein Lied sofort ganz zu laden. Sonst bremst die Wiedergabe den
 // Download aus und die Gegenseite trennt bei langen Liedern oder Pausen.
 const DOWNLOAD_BUFFER = 64 * 1024 * 1024;
+// Als dieses Gerät verlangt YouTube keine Wartezeit vor dem Download (rund 5 s).
+// Klappt das bei einem Video nicht, folgt ein zweiter Versuch ohne die Vorgabe.
+const FAST_YOUTUBE_ARGS = ['--extractor-args', 'youtube:player_client=visionos'];
 
 /** Fehler, dessen Text direkt im Chat angezeigt werden darf. */
 export class UserError extends Error {}
@@ -86,35 +89,66 @@ export async function resolveTracks(input) {
   return { tracks, playlist: tracks.length > 1 ? info.title ?? 'Playlist' : null };
 }
 
+/** Die Titel aus dem YouTube-Mix zu einem Video. */
+export async function relatedTracks(id) {
+  const { stdout } = await execFileAsync(
+    YTDLP_PATH,
+    [...baseArgs(), '--yes-playlist', '--flat-playlist', '--playlist-end', '25', '-J', '--', `https://www.youtube.com/watch?v=${id}&list=RD${id}`],
+    { maxBuffer: 64 * 1024 * 1024, timeout: 60_000 },
+  );
+  return parseTracks(JSON.parse(stdout));
+}
+
 /**
- * Startet yt-dlp -> ffmpeg und liefert Ogg/Opus.
+ * Startet yt-dlp -> ffmpeg und liefert PCM (48 kHz, Stereo, 16 Bit).
  * `done` löst mit einer Fehlermeldung auf, oder mit null, wenn alles gut ging.
  */
 export function openStream(url) {
-  const ytdlp = spawn(YTDLP_PATH, [...baseArgs(), '--quiet', '-f', 'bestaudio/best', '-o', '-', '--', url], {
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
   const ffmpeg = spawn(ffmpegPath, [
     '-loglevel', 'error', '-i', 'pipe:0', '-vn',
-    '-c:a', 'libopus', '-b:a', '96k', '-ar', '48000', '-ac', '2', '-f', 'ogg', 'pipe:1',
+    '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1',
   ], { stdio: ['pipe', 'pipe', 'pipe'] });
 
   let killed = false;
   let stderr = '';
-  for (const proc of [ytdlp, ffmpeg]) {
-    proc.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
-  }
+  const collect = (d) => { stderr = (stderr + d).slice(-4000); };
+  ffmpeg.stderr.on('data', collect);
   const buffer = new PassThrough({ highWaterMark: DOWNLOAD_BUFFER });
   // Beim Überspringen reißen die Pipes ab, das ist kein Fehler.
-  for (const s of [ytdlp.stdout, buffer, ffmpeg.stdin, ffmpeg.stdout]) s.on('error', () => {});
-  ytdlp.stdout.pipe(buffer).pipe(ffmpeg.stdin);
+  for (const s of [buffer, ffmpeg.stdin, ffmpeg.stdout]) s.on('error', () => {});
+  buffer.pipe(ffmpeg.stdin);
 
   const exit = (proc) => once(proc, 'close').then(([code]) => code, (error) => {
     stderr += error.message;
-    buffer.end(); // Programm ließ sich nicht starten: ffmpeg nicht ewig warten lassen
     return -1;
   });
-  const done = Promise.all([exit(ytdlp), exit(ffmpeg)]).then((codes) => {
+
+  let ytdlp;
+  let received = false;
+  const download = (extraArgs) => {
+    ytdlp = spawn(YTDLP_PATH, [...baseArgs(), ...extraArgs, '--quiet', '-f', 'bestaudio/best', '-o', '-', '--', url], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    ytdlp.stderr.on('data', collect);
+    ytdlp.stdout.on('error', () => {});
+    ytdlp.stdout.once('data', () => { received = true; });
+    ytdlp.stdout.pipe(buffer, { end: false });
+    return exit(ytdlp);
+  };
+  const downloadWithFallback = async () => {
+    const fast = /youtu\.?be/i.test(new URL(url).hostname);
+    let code = await download(fast ? FAST_YOUTUBE_ARGS : []);
+    // Nur wiederholen, wenn noch nichts ankam, sonst wäre der Anfang doppelt.
+    if (fast && code !== 0 && !received && !killed) {
+      console.warn('Schneller Start fehlgeschlagen, zweiter Versuch:', stderr);
+      stderr = '';
+      code = await download([]);
+    }
+    buffer.end(); // auch nach Fehlern, damit ffmpeg nicht ewig wartet
+    return code;
+  };
+
+  const done = Promise.all([downloadWithFallback(), exit(ffmpeg)]).then((codes) => {
     if (killed || codes.every((c) => c === 0)) return null;
     console.error('Wiedergabefehler:', stderr);
     return explainError(stderr);

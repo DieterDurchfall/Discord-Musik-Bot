@@ -2,11 +2,17 @@ import { VoiceConnectionStatus, entersState, joinVoiceChannel } from '@discordjs
 import {
   EmbedBuilder, InteractionContextType, MessageFlags, PermissionFlagsBits, SlashCommandBuilder, escapeMarkdown,
 } from 'discord.js';
+import { channelName, readHistory, record } from './history.js';
 import { GuildPlayer } from './player.js';
+import { recommend } from './recommend.js';
 import { UserError, resolveTracks } from './ytdlp.js';
 
 /** Ein Player pro Server (guildId -> GuildPlayer). */
 export const players = new Map();
+/** Server mit eingeschaltetem DJ-Modus, bleibt bis zum Neustart des Bots. */
+const djGuilds = new Set();
+/** Zuletzt angezeigte Vorschläge je Server, für /recommend nummer. */
+const suggestions = new Map();
 
 const COLOR = 0x5865f2;
 const LOOP_LABELS = { off: 'aus', song: 'aktuelles Lied', queue: 'ganze Warteschlange' };
@@ -35,10 +41,11 @@ export function queueText(player) {
   return lines.join('\n');
 }
 
-function announcer(textChannel) {
+function announcer(textChannel, guild) {
   return ({ type, track, message }) => {
+    if (type === 'playing') record(guild, track).catch((error) => console.error('Verlauf nicht gespeichert:', error.message));
     const text = type === 'playing'
-      ? `🎶 Jetzt läuft ${trackName(track)}${track.requestedBy ? `, gewünscht von <@${track.requestedBy}>` : ''}`
+      ? `🎶 Jetzt läuft ${trackName(track)}${track.requestedBy ? `, gewünscht von <@${track.requestedBy}>` : ''}${track.auto ? ', automatisch vorgeschlagen' : ''}`
       : `⚠️ ${trackName(track)}: ${message}`;
     textChannel?.send(embed(text)).catch((error) => console.error('Nachricht nicht gesendet:', error.message));
   };
@@ -76,7 +83,15 @@ async function getPlayer(interaction, channel) {
       channelId: channel.id, guildId, adapterCreator: channel.guild.voiceAdapterCreator, selfDeaf: true,
     });
     player = new GuildPlayer({
-      connection, announce: announcer(interaction.channel), onDestroy: () => players.delete(guildId),
+      connection, announce: announcer(interaction.channel, interaction.guild), onDestroy: () => players.delete(guildId),
+      dj: djGuilds.has(guildId),
+      suggest: async (current) => {
+        // Das laufende Lied steht vielleicht noch nicht im Verlaufskanal.
+        const history = await readHistory(interaction.guild) ?? [];
+        if (!history.some((t) => t.url === current.url)) history.push(current);
+        const [track] = await recommend(history, 1);
+        return track && { ...track, auto: true };
+      },
     });
     players.set(guildId, player);
   }
@@ -164,6 +179,7 @@ export const commands = [
     run(interaction) {
       const player = requireControl(interaction);
       player.loop = interaction.options.getString('modus');
+      player.dj = player.dj; // Vorgeladenes Lied an den neuen Modus anpassen
       return embed(`🔁 Wiederholung: ${LOOP_LABELS[player.loop]}`);
     },
   },
@@ -174,6 +190,53 @@ export const commands = [
       const track = requireControl(interaction).remove(interaction.options.getInteger('position'));
       if (!track) throw new UserError('Diese Position gibt es nicht.');
       return embed(`🗑️ ${trackName(track)} entfernt`);
+    },
+  },
+  {
+    data: command('dj', 'Blendet die Lieder wie ein DJ ineinander')
+      .addStringOption((o) => o.setName('modus').setDescription('An oder aus?').setRequired(true)
+        .addChoices({ name: 'an', value: 'an' }, { name: 'aus', value: 'aus' })),
+    run(interaction) {
+      requireVoice(interaction);
+      const on = interaction.options.getString('modus') === 'an';
+      if (on) djGuilds.add(interaction.guildId);
+      else djGuilds.delete(interaction.guildId);
+      const player = players.get(interaction.guildId);
+      if (player) player.dj = on;
+      return embed(on ? '🎧 DJ-Modus an: Die Lieder werden ineinander geblendet.' : 'DJ-Modus aus.');
+    },
+  },
+  {
+    data: command('recommend', 'Schlägt Lieder passend zum Verlauf vor')
+      .addIntegerOption((o) => o.setName('nummer').setDescription('Diesen Vorschlag abspielen').setMinValue(1).setMaxValue(5)),
+    async run(interaction) {
+      const { guildId } = interaction;
+      const number = interaction.options.getInteger('nummer');
+      if (number) {
+        const channel = requireVoice(interaction);
+        const choice = suggestions.get(guildId)?.[number - 1];
+        if (!choice) throw new UserError('Lass dir zuerst mit `/recommend` Vorschläge anzeigen.');
+        await interaction.deferReply();
+        const player = await getPlayer(interaction, channel);
+        player.enqueue([{ ...choice, requestedBy: interaction.user.id }]);
+        return embed(`➕ ${trackName(choice)} hinzugefügt`);
+      }
+      await interaction.deferReply();
+      let history;
+      let tracks;
+      try {
+        history = await readHistory(interaction.guild);
+        const player = players.get(guildId);
+        const planned = player ? [player.current, ...player.queue].filter(Boolean) : [];
+        tracks = history && await recommend(history, 5, planned);
+      } catch (error) {
+        console.error('Vorschläge:', error.message);
+        throw new UserError('Ich konnte gerade keine Vorschläge laden.');
+      }
+      if (!history) throw new UserError(`Lege zuerst einen Textkanal namens \`${channelName()}\` an, dort speichere ich den Verlauf.`);
+      if (!tracks.length) throw new UserError('Noch keine Vorschläge. Spiel zuerst ein paar Lieder.');
+      suggestions.set(guildId, tracks);
+      return embed([...tracks.map((t, i) => `${i + 1}. ${trackName(t)}`), 'Abspielen mit `/recommend nummer`'].join('\n'));
     },
   },
   {

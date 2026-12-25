@@ -33,6 +33,8 @@ Der Bot läuft nur, solange das Programm läuft.
 | `/queue`, `/nowplaying` | Warteschlange und aktuelles Lied anzeigen |
 | `/shuffle` | Warteschlange mischen |
 | `/loop modus` | Lied oder Warteschlange wiederholen |
+| `/dj modus` | DJ-Übergänge an- oder ausschalten (8 Sekunden Überblendung) |
+| `/recommend [nummer]` | 5 Vorschläge passend zum Verlauf, mit Nummer abspielen. Im DJ-Modus legt der Bot bei leerer Warteschlange selbst nach |
 | `/remove position` | Lied aus der Warteschlange entfernen |
 | `/stop` | Stoppen und Warteschlange leeren |
 | `/leave` | Bot verlässt den Kanal |
@@ -40,6 +42,10 @@ Der Bot läuft nur, solange das Programm läuft.
 Steuern kann nur, wer im selben Sprachkanal ist. Der Bot geht nach 1 Minute allein im Kanal oder nach 5 Minuten ohne Musik.
 
 Lautstärke: Rechtsklick auf den Bot im Sprachkanal, jeder stellt sie für sich selbst ein.
+
+## Verlauf
+
+Lege einen Textkanal `musik-verlauf` an (anderer Name: `HISTORY_CHANNEL` in `.env`). Der Bot braucht dort „Kanal ansehen“, „Nachrichten senden“, „Links einbetten“ und „Nachrichtenverlauf anzeigen“. Er trägt jedes gespielte Lied ein. Für Vorschläge zählen nur die letzten 20 Nachrichten.
 
 ## Probleme
 

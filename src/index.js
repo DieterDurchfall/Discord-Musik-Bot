@@ -19,7 +19,7 @@ client.once(Events.ClientReady, async () => {
   console.log('Einladungslink:', client.generateInvite({
     scopes: [OAuth2Scopes.Bot, OAuth2Scopes.ApplicationsCommands],
     permissions: [
-      PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks,
+      PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.ReadMessageHistory,
       PermissionFlagsBits.Connect, PermissionFlagsBits.Speak,
     ],
   }));
