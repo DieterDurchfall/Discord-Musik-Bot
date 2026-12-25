@@ -33,7 +33,8 @@ Der Bot läuft nur, solange das Programm läuft.
 | `/queue`, `/nowplaying` | Warteschlange und aktuelles Lied anzeigen |
 | `/shuffle` | Warteschlange mischen |
 | `/loop modus` | Lied oder Warteschlange wiederholen |
-| `/dj modus` | DJ-Übergänge an- oder ausschalten (8 Sekunden Überblendung) |
+| `/dj modus` | DJ-Übergänge an- oder ausschalten |
+| `/crossfade [sekunden]` | Länge der Überblendung im DJ-Modus, 1 bis 15 Sekunden (Standard 8, bei `/skip` höchstens 3) |
 | `/recommend [nummer]` | 5 Vorschläge passend zum Verlauf, mit Nummer abspielen. Im DJ-Modus legt der Bot bei leerer Warteschlange selbst nach |
 | `/remove position` | Lied aus der Warteschlange entfernen |
 | `/stop` | Stoppen und Warteschlange leeren |

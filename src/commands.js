@@ -2,6 +2,7 @@ import { VoiceConnectionStatus, entersState, joinVoiceChannel } from '@discordjs
 import {
   EmbedBuilder, InteractionContextType, MessageFlags, PermissionFlagsBits, SlashCommandBuilder, escapeMarkdown,
 } from 'discord.js';
+import { DEFAULT_FADE, MAX_FADE } from './dj.js';
 import { channelName, readHistory, record } from './history.js';
 import { GuildPlayer } from './player.js';
 import { recommend } from './recommend.js';
@@ -11,6 +12,8 @@ import { UserError, resolveTracks } from './ytdlp.js';
 export const players = new Map();
 /** Server mit eingeschaltetem DJ-Modus, bleibt bis zum Neustart des Bots. */
 const djGuilds = new Set();
+/** Eingestellte Überblendung in Sekunden, ebenfalls bis zum Neustart. */
+const fades = new Map();
 /** Zuletzt angezeigte Vorschläge je Server, für /recommend nummer. */
 const suggestions = new Map();
 
@@ -85,6 +88,7 @@ async function getPlayer(interaction, channel) {
     player = new GuildPlayer({
       connection, announce: announcer(interaction.channel, interaction.guild), onDestroy: () => players.delete(guildId),
       dj: djGuilds.has(guildId),
+      fade: fades.get(guildId),
       suggest: async (current) => {
         // Das laufende Lied steht vielleicht noch nicht im Verlaufskanal.
         const history = await readHistory(interaction.guild) ?? [];
@@ -204,6 +208,23 @@ export const commands = [
       const player = players.get(interaction.guildId);
       if (player) player.dj = on;
       return embed(on ? '🎧 DJ-Modus an: Die Lieder werden ineinander geblendet.' : 'DJ-Modus aus.');
+    },
+  },
+  {
+    data: command('crossfade', 'Stellt ein, wie lange die Lieder im DJ-Modus ineinander übergehen')
+      .addIntegerOption((o) => o.setName('sekunden').setDescription('Ohne Angabe wird der aktuelle Wert angezeigt')
+        .setMinValue(1).setMaxValue(MAX_FADE)),
+    run(interaction) {
+      const { guildId } = interaction;
+      const seconds = interaction.options.getInteger('sekunden');
+      if (seconds) {
+        requireVoice(interaction);
+        fades.set(guildId, seconds);
+        const player = players.get(guildId);
+        if (player) player.fade = seconds;
+      }
+      const hint = djGuilds.has(guildId) ? '' : '\nWirkt nur im DJ-Modus, einschalten mit `/dj an`.';
+      return embed(`🎚️ Überblendung: ${fades.get(guildId) ?? DEFAULT_FADE} Sekunden${hint}`);
     },
   },
   {

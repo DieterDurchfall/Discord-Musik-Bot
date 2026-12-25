@@ -44,3 +44,21 @@ test('nur wer mithört, darf steuern', async () => {
   assert.equal(skipped, 1);
   players.clear();
 });
+
+test('crossfade stellt den laufenden Player um und merkt sich den Wert', async () => {
+  const player = { current: t('Lied'), channelId: '1', fade: 8 };
+  players.set('g', player);
+  const run = async (seconds, channel) => {
+    const i = interaction('crossfade', channel);
+    i.options = { getInteger: () => seconds };
+    await handleInteraction(i);
+    return i.replies[0];
+  };
+  assert.match(await run(null, null), /8 Sekunden/);
+  assert.match(await run(12, null), /Sprachkanal/);
+  assert.equal(player.fade, 8);
+  assert.match(await run(12, { id: '1' }), /12 Sekunden/);
+  assert.equal(player.fade, 12);
+  assert.match(await run(null, null), /12 Sekunden/);
+  players.clear();
+});

@@ -2,7 +2,7 @@ import {
   AudioPlayerStatus, StreamType, VoiceConnectionStatus,
   createAudioPlayer, createAudioResource, entersState,
 } from '@discordjs/voice';
-import { BYTES_PER_SECOND, FADE_SECONDS, TrackMixer, encode } from './dj.js';
+import { BYTES_PER_SECOND, DEFAULT_FADE, Deck, Mixer, RAMP, SKIP_FADE } from './dj.js';
 import { openStream } from './ytdlp.js';
 
 const IDLE_TIMEOUT = 5 * 60_000;
@@ -15,20 +15,18 @@ export class GuildPlayer {
   current = null;
   loop = 'off'; // off | song | queue
   destroyed = false;
-  #source = null;
-  #mixer = null;
-  #encoder = null;
-  #carry = null; // Ende des vorigen Liedes für die Überblendung
+  #mixer = null; // ein Strom für alle Lieder, bis nichts mehr ansteht
+  #deck = null; // das aktuelle Lied darin
+  #advancing = false;
   #preload = null; // schon geladenes nächstes Lied
   #dj = false;
   #filling = false;
   #generation = 0; // zählt bei /stop hoch, ältere Vorschläge verfallen
   #failures = 0;
-  #resource = null;
-  #skipping = false;
   #idleTimer = null;
 
-  constructor({ connection, announce, onDestroy = () => {}, open = openStream, audioPlayer = createAudioPlayer(), dj = false, suggest = null }) {
+  constructor({ connection, announce, onDestroy = () => {}, open = openStream, audioPlayer = createAudioPlayer(), dj = false, fade = DEFAULT_FADE, suggest = null }) {
+    this.fade = fade; // Sekunden, wirkt nur im DJ-Modus
     this.#dj = dj;
     this.suggest = suggest;
     this.connection = connection;
@@ -37,8 +35,12 @@ export class GuildPlayer {
     this.open = open;
     this.audio = audioPlayer;
 
-    this.audio.on(AudioPlayerStatus.Idle, () => this.#onTrackEnd());
-    // Nach einem Fehler geht der Player von selbst auf Idle, dort geht es weiter.
+    this.audio.on(AudioPlayerStatus.Idle, () => {
+      // Normal nur, wenn nichts mehr ansteht. Nach einem Fehler geht es hier mit dem nächsten Lied weiter.
+      if (!this.current) return;
+      this.#mixer = null;
+      this.#advance(true);
+    });
     this.audio.on('error', (error) => console.error('Player:', error.message));
 
     connection.on('error', (error) => console.error('Sprachverbindung:', error.message));
@@ -68,7 +70,7 @@ export class GuildPlayer {
 
   /** Abgespielte Sekunden des aktuellen Liedes. */
   get position() {
-    return Math.floor((this.#resource?.playbackDuration ?? 0) / 1000);
+    return Math.floor((this.#deck?.played ?? 0) / BYTES_PER_SECOND);
   }
 
   get dj() {
@@ -77,7 +79,6 @@ export class GuildPlayer {
 
   set dj(on) {
     this.#dj = on;
-    if (!on) this.#carry = null;
     this.#failures = 0;
     this.#prepare();
     this.#autofill();
@@ -93,16 +94,13 @@ export class GuildPlayer {
   }
 
   skip() {
-    this.#skipping = true;
-    // Auch beim Überspringen weich überblenden.
-    if (this.#dj && this.queue.length) this.#carry = this.#mixer?.takeTail() ?? null;
-    this.audio.stop(true);
+    this.audio.unpause(); // sonst bliebe auch das nächste Lied pausiert
+    this.#advance(true);
   }
 
   stop() {
     this.queue = [];
     this.loop = 'off';
-    this.#carry = null;
     this.#generation++;
     this.#dropPreload();
     if (this.current) this.skip();
@@ -138,39 +136,38 @@ export class GuildPlayer {
     clearTimeout(this.#idleTimer);
     this.queue = [];
     this.current = null;
-    this.#source?.kill();
-    this.#encoder?.kill();
+    this.#deck?.close();
     this.#dropPreload();
-    this.#carry = null;
     this.audio.stop(true);
     if (this.connection.state.status !== VoiceConnectionStatus.Destroyed) this.connection.destroy();
     this.onDestroy();
   }
 
-  #next() {
+  #next(skipped = false) {
     clearTimeout(this.#idleTimer);
     this.current = this.queue.shift() ?? null;
     if (!this.current) {
-      this.#source = this.#resource = this.#mixer = this.#encoder = this.#carry = null;
+      this.#mixer?.finish();
+      this.#mixer = this.#deck = null;
       this.#dropPreload();
       this.#startIdleTimer();
       return;
     }
-    this.#skipping = false;
-    this.#source = this.#takePreload(this.current.url) ?? this.open(this.current.url);
-    this.#mixer = new TrackMixer({
-      carry: this.#carry,
-      holdback: () => (this.#dj ? FADE_SECONDS * BYTES_PER_SECOND : 0),
-      onTail: (tail) => {
-        if (!this.#dj || !this.#upcoming()) return false;
-        this.#carry = tail;
-        return true;
-      },
-    });
-    this.#carry = null;
-    this.#encoder = encode(this.#source.stream, this.#mixer);
-    this.#resource = createAudioResource(this.#encoder.stream, { inputType: StreamType.OggOpus });
-    this.audio.play(this.#resource);
+    this.#deck = this.#takePreload(this.current.url) ?? new Deck(this.open(this.current.url));
+    const seconds = skipped ? Math.min(SKIP_FADE, this.fade) : this.fade;
+    const transition = { length: this.#dj ? seconds * BYTES_PER_SECOND : RAMP, wait: this.#dj };
+    if (this.#mixer) {
+      this.#mixer.play(this.#deck, transition);
+    } else {
+      this.#mixer = new Mixer({
+        fadeLength: () => (this.#dj && this.#upcoming() ? this.fade * BYTES_PER_SECOND : 0),
+        onEnding: (deck) => { if (deck === this.#deck) this.#advance(false); },
+      });
+      this.#mixer.play(this.#deck);
+      const resource = createAudioResource(this.#mixer, { inputType: StreamType.Raw });
+      resource.encoder.setBitrate(96_000);
+      this.audio.play(resource);
+    }
     this.announce({ type: 'playing', track: this.current });
     this.#prepare();
     this.#autofill();
@@ -206,7 +203,7 @@ export class GuildPlayer {
     const url = this.#dj && this.current ? this.#upcoming()?.url : null;
     if (this.#preload?.url === url) return;
     this.#dropPreload();
-    if (url) this.#preload = { url, source: this.open(url) };
+    if (url) this.#preload = { url, deck: new Deck(this.open(url)) };
   }
 
   #takePreload(url) {
@@ -214,27 +211,25 @@ export class GuildPlayer {
       this.#dropPreload();
       return null;
     }
-    const { source } = this.#preload;
+    const { deck } = this.#preload;
     this.#preload = null;
-    return source;
+    return deck;
   }
 
   #dropPreload() {
-    this.#preload?.source.kill();
+    this.#preload?.deck.close();
     this.#preload = null;
   }
 
-  async #onTrackEnd() {
-    if (this.destroyed || !this.current) return;
+  /** Wechselt zum nächsten Lied. Das alte klingt im Mixer noch aus. */
+  async #advance(skipped) {
+    if (this.destroyed || !this.current || this.#advancing) return;
+    this.#advancing = true;
     const track = this.current;
-    const source = this.#source;
-    const skipped = this.#skipping;
-    if (skipped) {
-      source.kill();
-      this.#encoder.kill();
-    }
-
-    const error = await source.done;
+    const deck = this.#deck;
+    if (skipped) deck.close();
+    const error = await deck.source.done;
+    this.#advancing = false;
     if (this.destroyed) return;
 
     this.#failures = error ? this.#failures + 1 : 0;
@@ -246,7 +241,7 @@ export class GuildPlayer {
     } else if (this.loop === 'queue') {
       this.queue.push(track);
     }
-    this.#next();
+    this.#next(skipped);
   }
 
   #startIdleTimer() {
